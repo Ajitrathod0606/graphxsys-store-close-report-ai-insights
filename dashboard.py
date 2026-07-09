@@ -21,8 +21,6 @@ import pandas as pd
 from src.data_loaded import DataLoader
 from src.ai_insights import generate_insights
 
-OUTPUT_FILE = "store_close_dashboard.html"
-
 # Closing outcomes as an ordered severity scale (best -> critical).
 OUTCOME_ORDER = [
     ("OnTime", "ontime", "✔"),
@@ -124,7 +122,7 @@ def build_html(df, insights_md, insights_period, default_from, default_to):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Store Close Report — {esc(period)}</title>
+<title>Store Close Report</title>
 <style>
 :root, :root[data-theme="light"] {{
   --plane:#f4f5f7; --surface:#ffffff; --surface2:#f9fafb; --ink:#0b0b0b;
@@ -702,7 +700,8 @@ def parse_args():
                     "Loads ALL data from the database and filters live in the "
                     "browser; defaults to the latest date. AI insights cover the "
                     "latest month only.")
-    p.add_argument("--output", default=OUTPUT_FILE, help="Output HTML path")
+    p.add_argument("--output", default=None,
+                   help="Output HTML path (default: store_close_dashboard-<YYYY-MM-DD>.html)")
     p.add_argument("--no-open", action="store_true", help="Do not open the browser")
     return p.parse_args()
 
@@ -741,7 +740,8 @@ def main():
     # Default view = the max (latest) date only.
     html_str = build_html(df, insights_md, insights_period,
                           default_from=max_date, default_to=max_date)
-    out_path = os.path.abspath(args.output)
+    out_name = args.output or f"store_close_dashboard-{datetime.now():%Y-%m-%d}.html"
+    out_path = os.path.abspath(out_name)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html_str)
     print(f"Dashboard written to: {out_path}")

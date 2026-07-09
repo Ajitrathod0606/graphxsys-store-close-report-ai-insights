@@ -15,7 +15,8 @@ venv/
 env/
 
 # Generated dashboard output
-store_close_dashboard.html
+store_close_dashboard*.html
+Timesheet-*.html
 *.csv
 
 # OS / editor
