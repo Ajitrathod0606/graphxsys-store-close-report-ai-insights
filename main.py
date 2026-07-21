@@ -27,16 +27,20 @@ def main():
 
     # 3. Show the raw data as a table
     print("\n" + "=" * 80)
-    print(f"STORE CLOSE REPORT  |  {calendar.month_name[month]} {year}")
+    print(f"STORE OPEN/CLOSE REPORT  |  {calendar.month_name[month]} {year}")
     print("=" * 80)
     print(tabulate(df, headers="keys", tablefmt="grid", showindex=False))
 
-    # 4. Closing-outcome breakdown (quick numeric summary)
-    if "Time Out Variance" in df:
-        print("\nClosing outcome breakdown:")
-        counts = df["Time Out Variance"].value_counts()
-        for label, n in counts.items():
+    # 4. Opening- and closing-outcome breakdowns (quick numeric summary)
+    def _breakdown(title, col):
+        if col not in df:
+            return
+        print(f"\n{title}:")
+        for label, n in df[col].value_counts().items():
             print(f"  {label:<25} {n:>5}  ({n / len(df) * 100:5.1f}%)")
+
+    _breakdown("Opening outcome breakdown", "Store Open Time Variance")
+    _breakdown("Closing outcome breakdown", "Store Close Time Variance")
 
     # 5. AI insights
     print("\n" + "=" * 80)

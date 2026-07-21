@@ -21,8 +21,14 @@ import pandas as pd
 from src.data_loaded import DataLoader
 from src.ai_insights import generate_insights
 
-# Closing outcomes as an ordered severity scale (best -> critical).
-OUTCOME_ORDER = [
+# Opening / closing outcomes as ordered severity scales (best -> critical).
+OPEN_OUTCOMES = [
+    ("OnTime", "ontime", "✔"),
+    ("Open", "opened", "●"),
+    ("Opened Late", "late", "▲"),
+    ("Did not open register", "didnotopen", "✖"),
+]
+CLOSE_OUTCOMES = [
     ("OnTime", "ontime", "✔"),
     ("Closed", "closed", "●"),
     ("Closed Early", "early", "▲"),
@@ -37,7 +43,7 @@ def esc(x):
 
 # Icon + accent colour for each known AI-insight section.
 INSIGHT_SECTIONS = {
-    "closing compliance summary": ("📊", "#2a78d6"),
+    "opening & closing compliance summary": ("📊", "#2a78d6"),
     "stores to watch": ("🏬", "#eb6834"),
     "people of concern": ("👥", "#4a3aa7"),
     "revenue & risk": ("⚠️", "#d03b3b"),
@@ -95,11 +101,19 @@ def build_html(df, insights_md, insights_period, default_from, default_to):
     safe = df.astype(object).where(pd.notna(df), None)
     records = safe.to_dict("records")
     data_json = json.dumps(records, ensure_ascii=False, default=str).replace("</", "<\\/")
-    cols_json = json.dumps(list(df.columns))
-    stores = sorted(s for s in df["Store"].dropna().unique().tolist())
-    stores_json = json.dumps(stores).replace("</", "<\\/")
-    outcomes_json = json.dumps(
-        [{"label": l, "cls": c, "glyph": g} for l, c, g in OUTCOME_ORDER]
+    # "Location" (store name) is used only to drive the filter, not shown as a
+    # table column, so keep it in the embedded data (DATA) but drop it from the
+    # displayed/exported columns (COLS).
+    cols_json = json.dumps([c for c in df.columns if c != "Location"])
+    loc_col = "Location" if "Location" in df.columns else "Store"
+    locations = sorted(s for s in df[loc_col].dropna().unique().tolist())
+    locations_json = json.dumps(locations).replace("</", "<\\/")
+    loc_field_json = json.dumps(loc_col)
+    open_outcomes_json = json.dumps(
+        [{"label": l, "cls": c, "glyph": g} for l, c, g in OPEN_OUTCOMES]
+    )
+    close_outcomes_json = json.dumps(
+        [{"label": l, "cls": c, "glyph": g} for l, c, g in CLOSE_OUTCOMES]
     )
     iso_dates = sorted({str(d).replace("/", "-") for d in df["Date"].dropna().unique()})
     dmin, dmax = (iso_dates[0], iso_dates[-1]) if iso_dates else ("", "")
@@ -122,7 +136,7 @@ def build_html(df, insights_md, insights_period, default_from, default_to):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Store Close Report</title>
+<title>Store Open/Close Report</title>
 <style>
 :root, :root[data-theme="light"] {{
   --plane:#f4f5f7; --surface:#ffffff; --surface2:#f9fafb; --ink:#0b0b0b;
@@ -130,6 +144,7 @@ def build_html(df, insights_md, insights_period, default_from, default_to):
   --shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);
   --c-ontime:#0ca30c; --c-closed:#2a78d6; --c-early:#fab219;
   --c-auto:#ec835a; --c-didnot:#d03b3b; --series:#2a78d6;
+  --c-opened:#12a594; --c-late:#e8892b; --c-didnotopen:#d03b3b;
   --good:#067306; --bad:#d03b3b; --accent:#2a78d6;
 }}
 :root[data-theme="dark"] {{
@@ -271,6 +286,8 @@ body {{ margin:0; background:var(--plane); color:var(--ink);
 .bg-ontime {{ background:var(--c-ontime); }} .bg-closed {{ background:var(--c-closed); }}
 .bg-early {{ background:var(--c-early); }} .bg-auto {{ background:var(--c-auto); }}
 .bg-didnot {{ background:var(--c-didnot); }} .bg-series {{ background:var(--series); }}
+.bg-opened {{ background:var(--c-opened); }} .bg-late {{ background:var(--c-late); }}
+.bg-didnotopen {{ background:var(--c-didnotopen); }}
 
 /* Insights */
 .note {{ font-size:12px; color:var(--muted); background:var(--surface2);
@@ -326,7 +343,7 @@ footer {{ color:var(--muted); font-size:12px; margin-top:24px; text-align:center
 <div class="appbar">
   <div class="appbar-in">
     <div class="brand">
-      <h1>Store Close Report &mdash; {esc(title_range)}</h1>
+      <h1>Store Open/Close Report &mdash; {esc(title_range)}</h1>
     </div>
     <div class="appbar-right">
       <div class="gen">Generated<br><span>{esc(generated)}</span></div>
@@ -359,8 +376,8 @@ footer {{ color:var(--muted); font-size:12px; margin-top:24px; text-align:center
         <input type="hidden" id="f-to" value="{def_to}">
       </div>
       <div class="field grow">
-        <label for="f-store">Store location</label>
-        <select id="f-store"><option value="__all__">All stores</option></select>
+        <label for="f-location">Location</label>
+        <select id="f-location"><option value="__all__">All locations</option></select>
       </div>
       <button class="btn ghost" id="f-reset">Reset</button>
     </div>
@@ -385,23 +402,37 @@ footer {{ color:var(--muted); font-size:12px; margin-top:24px; text-align:center
     <div class="kpis" id="kpis"></div>
     <div class="grid2">
       <section class="card">
-        <h2>Closing outcomes</h2>
-        <p class="hint">Closings by outcome (best &rarr; critical).</p>
-        <div id="chart-outcome"></div>
-        <div class="legend" id="legend1"></div>
+        <h2>Opening outcomes</h2>
+        <p class="hint">Store opens by outcome (best &rarr; critical).</p>
+        <div id="chart-open"></div>
+        <div class="legend" id="legend-open"></div>
       </section>
       <section class="card">
-        <h2>Stores to watch</h2>
-        <p class="hint">Top 10 stores by non-compliant closings.</p>
-        <div id="chart-stores"></div>
+        <h2>Closing outcomes</h2>
+        <p class="hint">Store closes by outcome (best &rarr; critical).</p>
+        <div id="chart-close"></div>
+        <div class="legend" id="legend-close"></div>
       </section>
     </div>
-    <section class="card" id="daily-card">
-      <h2>Daily closing mix</h2>
-      <p class="hint">Closing outcomes per day across the selected range.</p>
-      <div id="chart-daily"></div>
-      <div class="legend" id="legend2"></div>
+    <section class="card">
+      <h2>Stores to watch</h2>
+      <p class="hint">Top 10 stores by non-compliant opens or closes.</p>
+      <div id="chart-stores"></div>
     </section>
+    <div class="grid2">
+      <section class="card" id="daily-open-card">
+        <h2>Daily opening mix</h2>
+        <p class="hint">Opening outcomes per day across the selected range.</p>
+        <div id="chart-daily-open"></div>
+        <div class="legend" id="legend-daily-open"></div>
+      </section>
+      <section class="card" id="daily-close-card">
+        <h2>Daily closing mix</h2>
+        <p class="hint">Closing outcomes per day across the selected range.</p>
+        <div id="chart-daily-close"></div>
+        <div class="legend" id="legend-daily-close"></div>
+      </section>
+    </div>
   </section>
 
   <section class="tab-panel active" id="insights" role="tabpanel">
@@ -422,43 +453,62 @@ footer {{ color:var(--muted); font-size:12px; margin-top:24px; text-align:center
     </section>
   </section>
 
-  <footer>Store Close Report dashboard &middot; {esc(period)}</footer>
+  <footer>Store Open/Close Report dashboard &middot; {esc(period)}</footer>
 </div>
 <div id="tooltip"></div>
 <script>
 const DATA = {data_json};
 const COLS = {cols_json};
-const STORES = {stores_json};
-const OUTCOMES = {outcomes_json};
-const GOOD = ['OnTime','Closed'];
+const LOCATIONS = {locations_json};
+const LOC_FIELD = {loc_field_json};
+const OPEN_OUTCOMES = {open_outcomes_json};
+const CLOSE_OUTCOMES = {close_outcomes_json};
+const BAD_OPEN = ['Opened Late','Did not open register'];
+const BAD_CLOSE = ['Closed Early','AutoPunchout','Did not close register'];
+const OPEN_VAR = 'Store Open Time Variance';
+const CLOSE_VAR = 'Store Close Time Variance';
+const OPEN_EMP = 'Store Open Employee Name';
+const CLOSE_EMP = 'Store Close Employee Name';
 const DMIN = '{dmin}', DMAX = '{dmax}', DEF_FROM = '{def_from}', DEF_TO = '{def_to}';
 DATA.forEach(r => r._iso = (r['Date']||'').replaceAll('/','-'));
 
 const $ = s => document.querySelector(s);
-const clsOf = {{}}; OUTCOMES.forEach(o => clsOf[o.label] = o.cls);
+const clsOpen = {{}}; OPEN_OUTCOMES.forEach(o => clsOpen[o.label] = o.cls);
+const clsClose = {{}}; CLOSE_OUTCOMES.forEach(o => clsClose[o.label] = o.cls);
 
 function compute(rows){{
-  const counts = {{}}; OUTCOMES.forEach(o => counts[o.label] = 0);
-  rows.forEach(r => {{ const v = r['Time Out Variance']; if (v in counts) counts[v]++; }});
+  const openC = {{}}, closeC = {{}};
+  OPEN_OUTCOMES.forEach(o => openC[o.label] = 0);
+  CLOSE_OUTCOMES.forEach(o => closeC[o.label] = 0);
+  const emps = new Set();
+  rows.forEach(r => {{
+    const ov = r[OPEN_VAR]; if (ov in openC) openC[ov]++;
+    const cv = r[CLOSE_VAR]; if (cv in closeC) closeC[cv]++;
+    [r[OPEN_EMP], r[CLOSE_EMP]].forEach(e => {{ if (e && e !== '-') emps.add(e); }});
+  }});
   const total = rows.length;
-  const good = counts['OnTime'] + counts['Closed'];
+  const goodOpen = (openC['OnTime']||0) + (openC['Open']||0);
+  const goodClose = (closeC['OnTime']||0) + (closeC['Closed']||0);
   return {{
-    counts, total,
-    compliance: total ? good/total*100 : 0,
+    openC, closeC, total,
+    openCompliance: total ? goodOpen/total*100 : 0,
+    closeCompliance: total ? goodClose/total*100 : 0,
     stores: new Set(rows.map(r => r['Store'])).size,
-    emps: new Set(rows.filter(r => r['Employee'] && r['Employee'] !== '-').map(r => r['Employee'])).size,
-    didnot: counts['Did not close register'],
-    auto: counts['AutoPunchout'],
+    emps: emps.size,
+    didnotopen: openC['Did not open register']||0,
+    didnotclose: closeC['Did not close register']||0,
+    auto: closeC['AutoPunchout']||0,
   }};
 }}
 
 function renderKPIs(m){{
   const tile = (v,l,tone='') => `<div class="tile ${{tone}}"><div class="tile-v">${{v}}</div><div class="tile-l">${{l}}</div></div>`;
   $('#kpis').innerHTML = [
-    tile(m.total.toLocaleString(), 'Closing records'),
-    tile(m.compliance.toFixed(0)+'%', 'Compliance (on-time / closed)', m.compliance>=60?'good':'bad'),
-    tile((m.counts['OnTime']||0).toLocaleString(), 'On time', 'good'),
-    tile(m.didnot.toLocaleString(), 'Did not close register', m.didnot?'bad':''),
+    tile(m.total.toLocaleString(), 'Store/day records'),
+    tile(m.openCompliance.toFixed(0)+'%', 'Open compliance (on-time / early)', m.openCompliance>=60?'good':'bad'),
+    tile(m.closeCompliance.toFixed(0)+'%', 'Close compliance (on-time / closed)', m.closeCompliance>=60?'good':'bad'),
+    tile(m.didnotopen.toLocaleString(), 'Did not open register', m.didnotopen?'bad':''),
+    tile(m.didnotclose.toLocaleString(), 'Did not close register', m.didnotclose?'bad':''),
     tile(m.auto.toLocaleString(), 'Auto punch-outs', m.auto?'warn':''),
     tile(m.stores.toLocaleString(), 'Stores'),
     tile(m.emps.toLocaleString(), 'Employees'),
@@ -476,33 +526,36 @@ function hbars(rows){{  // rows: [{{label, value, cls, sub, tip}}]
     </div>`).join('') + '</div>';
 }}
 
-function renderOutcome(m){{
-  const rows = OUTCOMES.map(o => ({{
-    label:o.label, value:m.counts[o.label]||0, cls:o.cls,
-    sub:(m.counts[o.label]||0).toLocaleString()+' ('+(m.total?((m.counts[o.label]||0)/m.total*100).toFixed(0):0)+'%)',
+function renderOutcome(counts, total, outcomes, elId){{
+  const rows = outcomes.map(o => ({{
+    label:o.label, value:counts[o.label]||0, cls:o.cls,
+    sub:(counts[o.label]||0).toLocaleString()+' ('+(total?((counts[o.label]||0)/total*100).toFixed(0):0)+'%)',
     tip:o.label
   }})).sort((a,b) => b.value-a.value);
-  $('#chart-outcome').innerHTML = hbars(rows);
+  $(elId).innerHTML = hbars(rows);
 }}
 
 function renderStores(rows){{
-  const bad = rows.filter(r => !GOOD.includes(r['Time Out Variance']));
-  const by = {{}}; bad.forEach(r => by[r['Store']] = (by[r['Store']]||0)+1);
+  const by = {{}};
+  rows.forEach(r => {{
+    if (BAD_OPEN.includes(r[OPEN_VAR]) || BAD_CLOSE.includes(r[CLOSE_VAR]))
+      by[r['Store']] = (by[r['Store']]||0)+1;
+  }});
   const top = Object.entries(by).sort((a,b) => b[1]-a[1]).slice(0,10)
-    .map(([s,n]) => ({{ label: s.length>26 ? s.slice(0,26)+'…' : s, value:n, cls:'series', tip:s }}));
-  $('#chart-stores').innerHTML = top.length ? hbars(top) : '<p class="empty">No non-compliant closings.</p>';
+    .map(([s,n]) => ({{ label: (s && s.length>26) ? s.slice(0,26)+'…' : (s||'—'), value:n, cls:'series', tip:s }}));
+  $('#chart-stores').innerHTML = top.length ? hbars(top) : '<p class="empty">No non-compliant opens or closes.</p>';
 }}
 
-function renderDaily(rows){{
+function renderDaily(rows, varCol, outcomes, chartId, cardId){{
   const dates = [...new Set(rows.map(r => r['Date']))].sort();
-  const card = $('#daily-card');
+  const card = $(cardId);
   if (dates.length <= 1){{ card.style.display='none'; return; }}
   card.style.display='';
-  const piv = {{}}; dates.forEach(d => {{ piv[d] = {{}}; OUTCOMES.forEach(o => piv[d][o.label]=0); }});
-  rows.forEach(r => {{ if (piv[r['Date']] && r['Time Out Variance'] in piv[r['Date']]) piv[r['Date']][r['Time Out Variance']]++; }});
-  const max = Math.max(1, ...dates.map(d => OUTCOMES.reduce((s,o) => s+piv[d][o.label], 0)));
-  $('#chart-daily').innerHTML = '<div class="vbars">' + dates.map(d => {{
-    const segs = OUTCOMES.map(o => {{
+  const piv = {{}}; dates.forEach(d => {{ piv[d] = {{}}; outcomes.forEach(o => piv[d][o.label]=0); }});
+  rows.forEach(r => {{ if (piv[r['Date']] && r[varCol] in piv[r['Date']]) piv[r['Date']][r[varCol]]++; }});
+  const max = Math.max(1, ...dates.map(d => outcomes.reduce((s,o) => s+piv[d][o.label], 0)));
+  $(chartId).innerHTML = '<div class="vbars">' + dates.map(d => {{
+    const segs = outcomes.map(o => {{
       const v = piv[d][o.label]; if (!v) return '';
       return `<div class="vseg bg-${{o.cls}}" style="height:${{v/max*100}}%" data-tip="${{d}} · ${{o.label}}: ${{v}}"></div>`;
     }}).join('');
@@ -515,7 +568,8 @@ function renderTable(rows){{
   const body = rows.map(r => '<tr>' + COLS.map(c => {{
     const v = r[c];
     if (v === null || v === undefined || String(v).trim()==='' || String(v).trim()==='-') return '<td class="na">—</td>';
-    if (c === 'Time Out Variance') return `<td><span class="pill bg-${{clsOf[v]||''}}">${{v}}</span></td>`;
+    if (c === OPEN_VAR) return `<td><span class="pill bg-${{clsOpen[v]||''}}">${{v}}</span></td>`;
+    if (c === CLOSE_VAR) return `<td><span class="pill bg-${{clsClose[v]||''}}">${{v}}</span></td>`;
     return `<td>${{v}}</td>`;
   }}).join('') + '</tr>').join('');
   $('#table-host').innerHTML = rows.length
@@ -524,21 +578,27 @@ function renderTable(rows){{
   $('#data-count').textContent = `(${{rows.length.toLocaleString()}} rows)`;
 }}
 
-function legendHTML(){{
-  return OUTCOMES.map(o => `<span class="lg"><span class="sw bg-${{o.cls}}">${{o.glyph}}</span>${{o.label}}</span>`).join('');
+function legendHTML(outcomes){{
+  return outcomes.map(o => `<span class="lg"><span class="sw bg-${{o.cls}}">${{o.glyph}}</span>${{o.label}}</span>`).join('');
 }}
 
 function applyFilters(){{
-  const from = $('#f-from').value, to = $('#f-to').value, store = $('#f-store').value;
+  const from = $('#f-from').value, to = $('#f-to').value, loc = $('#f-location').value;
   const rows = DATA.filter(r => {{
     if (from && r._iso < from) return false;
     if (to && r._iso > to) return false;
-    if (store !== '__all__' && r['Store'] !== store) return false;
+    if (loc !== '__all__' && r[LOC_FIELD] !== loc) return false;
     return true;
   }});
   currentRows = rows;
   const m = compute(rows);
-  renderKPIs(m); renderOutcome(m); renderStores(rows); renderDaily(rows); renderTable(rows);
+  renderKPIs(m);
+  renderOutcome(m.openC, m.total, OPEN_OUTCOMES, '#chart-open');
+  renderOutcome(m.closeC, m.total, CLOSE_OUTCOMES, '#chart-close');
+  renderStores(rows);
+  renderDaily(rows, OPEN_VAR, OPEN_OUTCOMES, '#chart-daily-open', '#daily-open-card');
+  renderDaily(rows, CLOSE_VAR, CLOSE_OUTCOMES, '#chart-daily-close', '#daily-close-card');
+  renderTable(rows);
 }}
 
 // Export the currently-filtered rows to a CSV (opens in Excel)
@@ -555,7 +615,7 @@ function exportExcel(){{
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'store_close_report_' + $('#f-from').value + '_to_' + $('#f-to').value + '.csv';
+  a.download = 'store_openclose_report_' + $('#f-from').value + '_to_' + $('#f-to').value + '.csv';
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
 }}
@@ -634,18 +694,20 @@ function pickDay(iso){{
 
 // init
 (function(){{
-  const sel = $('#f-store');
-  STORES.forEach(s => {{ const o = document.createElement('option'); o.value=s; o.textContent=s; sel.appendChild(o); }});
-  $('#legend1').innerHTML = legendHTML();
-  $('#legend2').innerHTML = legendHTML();
-  $('#f-store').addEventListener('change', applyFilters);
+  const sel = $('#f-location');
+  LOCATIONS.forEach(s => {{ const o = document.createElement('option'); o.value=s; o.textContent=s; sel.appendChild(o); }});
+  $('#legend-open').innerHTML = legendHTML(OPEN_OUTCOMES);
+  $('#legend-close').innerHTML = legendHTML(CLOSE_OUTCOMES);
+  $('#legend-daily-open').innerHTML = legendHTML(OPEN_OUTCOMES);
+  $('#legend-daily-close').innerHTML = legendHTML(CLOSE_OUTCOMES);
+  $('#f-location').addEventListener('change', applyFilters);
   $('#export-btn').addEventListener('click', exportExcel);
   document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => {{
     clearChips(); c.classList.add('active'); applyPreset(c.dataset.range);
   }}));
   $('#f-reset').addEventListener('click', () => {{
     clearChips(); document.querySelector('.chip[data-range="max"]').classList.add('active');
-    $('#f-store').value='__all__'; setRange(DEF_FROM, DEF_TO);
+    $('#f-location').value='__all__'; setRange(DEF_FROM, DEF_TO);
   }});
 
   // range-picker wiring

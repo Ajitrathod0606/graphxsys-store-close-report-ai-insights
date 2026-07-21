@@ -26,6 +26,35 @@ class DataLoader:
     def get_connection(self):
         return pyodbc.connect(self.conn_str)
 
+    @staticmethod
+    def _normalise(df):
+        """Shape the proc output into the columns the rest of the app expects.
+
+        1. Surface the store ADDRESS as the "Store" identifier used everywhere
+           downstream (grouping, filters, charts). The proc also returns the
+           store name in a separate "Location" column, which is kept for display.
+        2. Coerce the "Date" column to a sortable 'YYYY/MM/dd' string regardless
+           of the format the proc emits it in, so the date filters/pickers work.
+        """
+        if df.empty:
+            return df
+
+        # address -> Store (the store identifier). The proc's column casing may
+        # vary, so match case-insensitively.
+        if "Store" not in df.columns:
+            for col in df.columns:
+                if col.strip().lower() == "address":
+                    df = df.rename(columns={col: "Store"})
+                    break
+
+        if "Date" in df.columns:
+            parsed = pd.to_datetime(df["Date"], errors="coerce")
+            df["Date"] = parsed.dt.strftime("%Y/%m/%d").where(
+                parsed.notna(), df["Date"].astype(str)
+            )
+
+        return df
+
     def fetch_store_dataframe(
         self,
         type_val=1,
@@ -39,12 +68,17 @@ class DataLoader:
         employee=''
     ):
         """
-        Execute BIV2_Store_Close_Report and return the result as a
-        pandas DataFrame.
+        Execute PY_AI_Store_OpenClose_Report and return the result as a
+        pandas DataFrame. The proc returns one row per store/day with BOTH the
+        opening and closing discipline side-by-side.
+
+        The proc returns the store "Location" (company name) and its "address"
+        separately. Per the reporting design the store is identified by its
+        ADDRESS, so the address column is surfaced downstream as "Store".
         """
         sql = """
             SET NOCOUNT ON;
-            EXEC [dbo].[BIV2_Store_Close_Report]
+            EXEC [dbo].[PY_AI_Store_OpenClose_Report]
                 @Type = ?,
                 @User_Id = ?,
                 @CLID = ?,
@@ -71,9 +105,10 @@ class DataLoader:
                     columns = [col[0] for col in cursor.description]
                     rows = cursor.fetchall()
                     if rows:
-                        return pd.DataFrame.from_records(
+                        df = pd.DataFrame.from_records(
                             [tuple(r) for r in rows], columns=columns
                         )
+                        return self._normalise(df)
                 if not cursor.nextset():
                     break
             return pd.DataFrame()
